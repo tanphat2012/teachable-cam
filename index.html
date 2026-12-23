@@ -2,820 +2,859 @@
 <html lang="vi">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Teachable Camera (v2.1-draft)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Teachable Camera v3</title>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; }
-  #stage { position: relative; width: 100%; max-width: 520px; margin: 0 auto; aspect-ratio: 3 / 4; background: #000; overflow: hidden; }
-  #video { width: 100%; height: 100%; object-fit: cover; }
-  #overlay { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
-  #prediction { font-size: 1.6rem; font-weight: 700; min-height: 2rem; }
-  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; }
-  #mem { font-size: .7rem; opacity: .5; }
-  .panel { max-width: 520px; margin: 0 auto; padding: 12px; display: grid; gap: 10px; }
-  input[type=text] { font-size: 1rem; padding: 10px; border-radius: 8px; border: 1px solid #444; background: #222; color: #eee; }
-  button { font-size: 1rem; padding: 12px; border-radius: 8px; border: none; background: #1e88e5; color: #fff; cursor: pointer; }
-  button:disabled { background: #444; color: #888; cursor: default; }
-  #teachBtn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  #teachBtn.active { background: #c62828; }
-  #clearBtn { background: #6d4c41; }
+  #stage { --ar: 0.75; position: relative; margin: 0 auto; width: min(100%, 520px, calc(68vh * var(--ar)));
+    aspect-ratio: var(--ar); background: #000; overflow: hidden; }
+  #video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #overlay { touch-action: none; cursor: crosshair; }
+  #hud { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px; pointer-events: none;
+    background: linear-gradient(transparent, rgba(0,0,0,.85)); }
+  #pred { font-size: 1.35rem; font-weight: 700; }
+  #meta { font-size: .75rem; opacity: .8; }
+  #aiView { position: absolute; top: 6px; right: 6px; width: 84px; height: 84px; border: 2px solid #fff8;
+    border-radius: 6px; background: #808080; pointer-events: none; }
+  .panel { max-width: 520px; margin: 0 auto; padding: 10px; display: grid; gap: 8px; }
   .row { display: flex; gap: 8px; }
-  .row > button { flex: 1 1 0; }
-  #counts { font-size: .9rem; }
-  #counts div { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px solid #222; }
+  input, button { padding: 11px; border-radius: 8px; border: 0; font-size: 1rem; min-width: 0; }
+  input[type=text] { flex: 1; background: #222; color: #fff; border: 1px solid #444; }
+  button { background: #1565c0; color: #fff; flex: 1; cursor: pointer; }
+  button:disabled { opacity: .45; }
+  #teach { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #teach.active { background: #c62828; }
+  #clear { background: #6d4c41; }
+  #status { min-height: 1.2em; font-size: .9rem; color: #ffd54f; }
+  #counts { display: flex; flex-wrap: wrap; gap: 6px; font-size: .9rem; }
+  .chip { background: #262626; border-radius: 16px; padding: 3px 4px 3px 10px; display: flex; gap: 6px; align-items: center; }
+  .chip button { flex: none; padding: 0 8px; border-radius: 12px; background: #444; }
+  label.slider { display: flex; gap: 8px; align-items: center; font-size: .85rem; }
+  label.slider input { flex: 1; padding: 0; }
 </style>
 </head>
 <body>
 <div id="stage">
   <video id="video" playsinline muted autoplay></video>
-  <div id="overlay">
-    <div id="prediction">—</div>
-    <div id="status">Khởi động...</div>
-    <div id="mem"></div>
+  <canvas id="overlay" aria-label="Chạm vào vật để bám theo"></canvas>
+  <canvas id="aiView" width="224" height="224" title="Ảnh AI đang nhìn"></canvas>
+  <div id="hud">
+    <div id="pred" aria-live="polite">Đang tải...</div>
+    <div id="meta"></div>
   </div>
 </div>
 
 <div class="panel">
-  <input id="labelInput" type="text" maxlength="40" placeholder="Nhập nhãn (ví dụ: Cốc)" />
-  <button id="teachBtn" disabled>Giữ để dạy nhãn này</button>
+  <div id="status" role="status"></div>
   <div class="row">
-    <button id="exportBtn">Xuất JSON</button>
-    <button id="importBtn">Nhập JSON</button>
-    <button id="clearBtn">Xóa mẫu</button>
+    <input id="label" type="text" placeholder="Tên vật (VD: Rubik, Lọ)" maxlength="40" />
+    <button id="teach" disabled>Giữ để dạy</button>
   </div>
+  <div class="row">
+    <button id="unselect">Bỏ chọn</button>
+    <button id="exportBtn">Xuất</button>
+    <button id="importBtn">Nhập</button>
+    <button id="clear">Xóa hết</button>
+  </div>
+  <label class="slider">Độ khắt khe
+    <input id="threshold" type="range" min="0.40" max="0.97" step="0.01" value="0.75" />
+    <output id="thrOut">0.75</output>
+  </label>
   <input id="importFile" type="file" accept="application/json,.json" hidden />
   <div id="counts"></div>
 </div>
 
-<script>
+<script id="core">
+/* ===== Lõi thuật toán (không đụng DOM, test được bằng Node) ===== */
+(function (root) {
+  'use strict';
+  const NB = 2048; // Y 8 x Cb 16 x Cr 16
+
+  // gain: hệ số bù sáng (đèn mờ đi / camera tự đổi phơi sáng)
+  function toBins(img, gain = 1) {
+    const d = img.data, out = new Uint16Array(img.width * img.height);
+    for (let p = 0, i = 0; p < out.length; p++, i += 4) {
+      const r = Math.min(255, d[i] * gain), g = Math.min(255, d[i + 1] * gain), b = Math.min(255, d[i + 2] * gain);
+      const y = (77 * r + 150 * g + 29 * b) >> 8;
+      const cb = Math.max(0, Math.min(255, ((-43 * r - 85 * g + 128 * b) >> 8) + 136));
+      const cr = Math.max(0, Math.min(255, ((128 * r - 107 * g - 21 * b) >> 8) + 136));
+      out[p] = ((y >> 5) << 8) | ((cb >> 4) << 4) | (cr >> 4);
+    }
+    return out;
+  }
+
+  function meanLuma(img) {
+    const d = img.data; let s = 0;
+    for (let i = 0; i < d.length; i += 4) s += 77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2];
+    return s / (d.length * 64) || 1;
+  }
+
+  // Histogram màu chuẩn hóa, làm mềm trên cả 3 trục (sáng, Cb, Cr) để lệch sáng nhẹ không thành "màu khác".
+  function histogram(bins, w, rect, accept) {
+    let h = new Float32Array(NB);
+    let n = 0;
+    for (let y = rect.y0; y < rect.y1; y++)
+      for (let x = rect.x0, p = y * w + rect.x0; x < rect.x1; x++, p++)
+        if (!accept || accept(p, x, y)) { h[bins[p]]++; n++; }
+    if (!n) return h;
+    for (const [stride, size] of [[1, 16], [16, 16], [256, 8]]) {
+      const out = new Float32Array(NB);
+      for (let i = 0; i < NB; i++) {
+        const v = h[i];
+        if (!v) continue;
+        const pos = ((i / stride) | 0) % size;
+        out[i] += v * 0.6;
+        out[pos > 0 ? i - stride : i] += v * 0.2;
+        out[pos < size - 1 ? i + stride : i] += v * 0.2;
+      }
+      h = out;
+    }
+    return h.map(v => v / n);
+  }
+  const bc = (a, b) => { let s = 0; for (let i = 0; i < NB; i++) s += Math.sqrt(a[i] * b[i]); return s; };
+  const mix = (a, b, t) => a.map((v, i) => v * (1 - t) + b[i] * t);
+
+  const clampRect = (r, w, h) => ({
+    x0: Math.max(0, Math.min(w - 1, Math.round(r.x0))), y0: Math.max(0, Math.min(h - 1, Math.round(r.y0))),
+    x1: Math.max(1, Math.min(w, Math.round(r.x1))), y1: Math.max(1, Math.min(h, Math.round(r.y1)))
+  });
+  function expandRect(r, f, w, h, pad = 0) {
+    const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
+    const hw = (r.x1 - r.x0) * f / 2 + pad, hh = (r.y1 - r.y0) * f / 2 + pad;
+    return clampRect({ x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh }, w, h);
+  }
+  const inRect = (r, x, y) => x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
+  const areaOf = r => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
+
+  function morph(src, w, h, dilate) {
+    const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x, a = src[p], l = x ? src[p - 1] : a, r = x < w - 1 ? src[p + 1] : a;
+      tmp[p] = dilate ? (a | l | r) : (a & l & r);
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x, a = tmp[p], u = y ? tmp[p - w] : a, d = y < h - 1 ? tmp[p + w] : a;
+      out[p] = dilate ? (a | u | d) : (a & u & d);
+    }
+    return out;
+  }
+
+  function components(mask, w, h) {
+    const labels = new Int32Array(w * h), list = [], stack = new Int32Array(w * h);
+    for (let s = 0; s < mask.length; s++) {
+      if (!mask[s] || labels[s]) continue;
+      const c = { id: list.length + 1, area: 0 };
+      let top = 0; stack[top++] = s; labels[s] = c.id;
+      const push = q => { if (mask[q] && !labels[q]) { labels[q] = c.id; stack[top++] = q; } };
+      while (top) {
+        const p = stack[--top], x = p % w;
+        c.area++;
+        if (x > 0) push(p - 1);
+        if (x < w - 1) push(p + 1);
+        if (p >= w) push(p - w);
+        if (p < w * (h - 1)) push(p + w);
+      }
+      list.push(c);
+    }
+    return { labels, list };
+  }
+
+  function fillHoles(mask, w, h) {
+    const outside = new Uint8Array(w * h), stack = [];
+    const push = p => { if (!mask[p] && !outside[p]) { outside[p] = 1; stack.push(p); } };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (stack.length) {
+      const p = stack.pop(), x = p % w;
+      if (x > 0) push(p - 1);
+      if (x < w - 1) push(p + 1);
+      if (p >= w) push(p - w);
+      if (p < w * (h - 1)) push(p + w);
+    }
+    return Uint8Array.from(outside, v => v ? 0 : 1);
+  }
+
+  // Diện tích, khung bao, tâm, và điểm "sâu nhất" bên trong vật (dùng làm điểm gợi ý cho AI).
+  function maskStats(mask, w, h) {
+    let area = 0, sx = 0, sy = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+    const dist = new Uint16Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (!mask[p]) continue;
+      area++; sx += x; sy += y;
+      if (x < x0) x0 = x; if (x >= x1) x1 = x + 1; if (y < y0) y0 = y; if (y >= y1) y1 = y + 1;
+      dist[p] = (x && y) ? 1 + Math.min(dist[p - 1], dist[p - w]) : 1;
+    }
+    if (!area) return null;
+    let best = -1, ix = 0, iy = 0;
+    const cx = sx / area, cy = sy / area;
+    for (let y = y1 - 1; y >= y0; y--) for (let x = x1 - 1; x >= x0; x--) {
+      const p = y * w + x;
+      if (!mask[p]) continue;
+      const r = x < w - 1 ? dist[p + 1] : 0, d = y < h - 1 ? dist[p + w] : 0;
+      dist[p] = Math.min(dist[p], r + 1, d + 1);
+      const score = dist[p] - 0.001 * Math.hypot(x - cx, y - cy);
+      if (score > best) { best = score; ix = x; iy = y; }
+    }
+    return { mask, area, rect: { x0, y0, x1, y1 }, cx, cy, ix, iy };
+  }
+
+  // Xác suất "là vật" theo màu trong cửa sổ tìm kiếm.
+  function probabilityMask(bins, w, win, fg, bg, prior) {
+    const ww = win.x1 - win.x0, wh = win.y1 - win.y0;
+    const prob = new Float32Array(ww * wh), out = new Uint8Array(ww * wh);
+    const A = 0.0006, P0 = 0.45;
+    for (let y = 0; y < wh; y++) for (let x = 0; x < ww; x++) {
+      const c = bins[(y + win.y0) * w + x + win.x0];
+      prob[y * ww + x] = (fg[c] + A * P0) / (fg[c] + bg[c] + A);
+    }
+    const inner = prior ? expandRect(prior, 1.15, 1e6, 1e6) : null;
+    for (let y = 0; y < wh; y++) for (let x = 0; x < ww; x++) {
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const a = x + dx, b = y + dy;
+        if (a >= 0 && a < ww && b >= 0 && b < wh) { s += prob[b * ww + a]; n++; }
+      }
+      const th = !inner || inRect(inner, x + win.x0, y + win.y0) ? 0.5 : 0.7;
+      out[y * ww + x] = s / n > th ? 1 : 0;
+    }
+    return out;
+  }
+
+  function segmentByColor(bins, w, h, fg, bg, win, prior, limit) {
+    const ww = win.x1 - win.x0, wh = win.y1 - win.y0;
+    if (ww < 4 || wh < 4) return null;
+    let m = probabilityMask(bins, w, win, fg, bg, prior);
+    if (limit) for (let y = 0; y < wh; y++) for (let x = 0; x < ww; x++)
+      if (!inRect(limit, x + win.x0, y + win.y0)) m[y * ww + x] = 0;
+    m = morph(morph(m, ww, wh, false), ww, wh, true);   // bỏ nhiễu
+    m = morph(morph(m, ww, wh, true), ww, wh, false);   // nối khe hở (viền rubik...)
+    const { labels, list } = components(m, ww, wh);
+    if (!list.length) return null;
+    const overlap = new Float64Array(list.length + 1);
+    for (let y = 0; y < wh; y++) for (let x = 0; x < ww; x++) {
+      const l = labels[y * ww + x];
+      if (l && inRect(prior, x + win.x0, y + win.y0)) overlap[l]++;
+    }
+    let pick = 0;
+    for (const c of list) if (overlap[c.id] > (overlap[pick] || 0)) pick = c.id;
+    if (!pick) return null;
+    const one = fillHoles(Uint8Array.from(labels, l => l === pick ? 1 : 0), ww, wh);
+    const full = new Uint8Array(w * h);
+    for (let y = 0; y < wh; y++) full.set(one.subarray(y * ww, (y + 1) * ww), (y + win.y0) * w + win.x0);
+    const st = maskStats(full, w, h);
+    return st && st.area >= 30 ? st : null;
+  }
+
+  // Khởi tạo từ khung người dùng kéo (kiểu GrabCut rút gọn: ước lượng màu vật/nền lặp lại).
+  function initFromRect(bins, w, h, box) {
+    box = clampRect(box, w, h);
+    const win = expandRect(box, 1.7, w, h, 6);
+    const core = expandRect(box, 0.7, w, h);
+    let fg = histogram(bins, w, core);
+    let bg = histogram(bins, w, win, (p, x, y) => !inRect(box, x, y));
+    const limit = expandRect(box, 1.08, w, h);
+    let res = null;
+    for (let it = 0; it < 4; it++) {
+      const r = segmentByColor(bins, w, h, fg, bg, win, box, limit);
+      if (!r) break;
+      res = r;
+      fg = histogram(bins, w, win, p => r.mask[p] === 1);
+      bg = histogram(bins, w, win, (p, x, y) => !r.mask[p] && !inRect(core, x, y));
+    }
+    return res;
+  }
+
+  // Khởi tạo từ 1 điểm chạm: thử vài cỡ, chọn cỡ có vật tương phản rõ nhất với viền quanh nó.
+  function initFromPoint(bins, w, h, px, py) {
+    const m = Math.min(w, h);
+    let best = null, bestScore = -Infinity;
+    for (const f of [0.22, 0.34, 0.48, 0.66]) {
+      const half = f * m / 2;
+      const box = clampRect({ x0: px - half, y0: py - half, x1: px + half, y1: py + half }, w, h);
+      const r = initFromRect(bins, w, h, box);
+      if (!r || !inRect(expandRect(r.rect, 1.1, w, h), px, py)) continue;
+      let dil = r.mask;
+      for (let k = 0; k < 5; k++) dil = morph(dil, w, h, true);
+      const all = { x0: 0, y0: 0, x1: w, y1: h };
+      const contrast = 1 - bc(histogram(bins, w, all, p => r.mask[p] === 1),
+                              histogram(bins, w, all, p => dil[p] === 1 && !r.mask[p]));
+      const lim = expandRect(box, 1.08, w, h);
+      const clipped = [r.rect.x0 <= lim.x0 && lim.x0 > 0, r.rect.y0 <= lim.y0 && lim.y0 > 0,
+                       r.rect.x1 >= lim.x1 && lim.x1 < w, r.rect.y1 >= lim.y1 && lim.y1 < h].filter(Boolean).length / 4;
+      const fill = Math.min(1, r.area / areaOf(box));
+      const score = contrast + 0.25 * Math.sqrt(fill) - 0.5 * clipped;
+      if (score > bestScore) { best = r; bestScore = score; }
+    }
+    return best;
+  }
+
+  // Bám vật: dự đoán vận tốc -> tách theo màu quanh vị trí dự đoán -> kiểm tra hợp lý -> nếu mất thì tìm lại.
+  class Tracker {
+    constructor() { this.reset(); }
+    reset() {
+      this.state = 'idle'; this.rect = null; this.mask = null; this.area = 0;
+      this.miss = 0; this.vx = 0; this.vy = 0; this.colorReliable = true; this.gain = 1; this.luma0 = 0;
+    }
+    init(bins, w, h, seg) {
+      this.reset();
+      this.w = w; this.h = h; this.state = 'tracking';
+      this.ref = histogram(bins, w, seg.rect, p => seg.mask[p] === 1);
+      this.fg = this.ref.slice();
+      this.bg = this._ringHist(bins, seg.rect, seg.mask);
+      this.colorReliable = bc(this.ref, this.bg) < 0.65;
+      this.rect = { ...seg.rect }; this.mask = seg.mask; this.area = seg.area;
+      this.cx = seg.cx; this.cy = seg.cy; this.ix = seg.ix; this.iy = seg.iy;
+    }
+    _ringHist(bins, rect, mask) {
+      const win = expandRect(rect, 1.9, this.w, this.h, 8), inner = expandRect(rect, 1.15, this.w, this.h);
+      return histogram(bins, this.w, win, (p, x, y) => !inRect(inner, x, y) && !(mask && mask[p]));
+    }
+    _accept(seg) {
+      const old = this.rect, n = seg.rect;
+      const dx = (n.x0 + n.x1 - old.x0 - old.x1) / 2, dy = (n.y0 + n.y1 - old.y0 - old.y1) / 2;
+      this.vx = 0.5 * this.vx + 0.5 * dx; this.vy = 0.5 * this.vy + 0.5 * dy;
+      const size = Math.max(n.x1 - n.x0, n.y1 - n.y0);
+      const a = Math.hypot(dx, dy) > 0.08 * size ? 0.9 : 0.55;   // đứng yên thì mượt, chạy thì nhanh
+      this.rect = { x0: old.x0 + a * (n.x0 - old.x0), y0: old.y0 + a * (n.y0 - old.y0),
+                    x1: old.x1 + a * (n.x1 - old.x1), y1: old.y1 + a * (n.y1 - old.y1) };
+      this.mask = seg.mask; this.area = 0.7 * this.area + 0.3 * seg.area;
+      this.cx = seg.cx; this.cy = seg.cy; this.ix = seg.ix; this.iy = seg.iy;
+      this.miss = 0; this.state = 'tracking';
+    }
+    _match(bins, pred) {
+      const { w, h } = this;
+      const win = expandRect(pred, 1.9, w, h, 8);
+      const bgMix = mix(this.bg, this._ringHist(bins, pred, null), 0.5);
+      const r = segmentByColor(bins, w, h, this.fg, bgMix, win, pred);
+      if (!r) return false;
+      const ratio = r.area / this.area;
+      const hist = histogram(bins, w, r.rect, p => r.mask[p] === 1);
+      if (!(ratio > 0.45 && ratio < 2.2 && bc(hist, this.ref) > 0.6)) return false;
+      this.fg = mix(this.fg, hist, 0.1); this.bg = bgMix;
+      this._accept(r);
+      return true;
+    }
+    // rebin(gain): tính lại mã màu với mức bù sáng khác; nhờ đó không mất dấu khi ánh sáng đổi.
+    update(bins, rebin, luma) {
+      if (this.state === 'idle') return false;
+      this.hint = luma && this.luma0 ? this.luma0 / luma : 0;   // độ sáng cả khung đã đổi bao nhiêu
+      if (this.state === 'lost') {
+        this.lostTicks = (this.lostTicks || 0) + 1;
+        return this._retry(bins, this.lostTicks % 5 ? null : rebin, b => this.reacquire(b));
+      }
+      const { w, h } = this;
+      const pred = clampRect({ x0: this.rect.x0 + this.vx, y0: this.rect.y0 + this.vy,
+                               x1: this.rect.x1 + this.vx, y1: this.rect.y1 + this.vy }, w, h);
+      if (this._retry(bins, rebin, b => this._match(b, pred))) return true;
+      this.miss++; this.vx *= 0.6; this.vy *= 0.6; this.rect = pred;
+      if (this.miss > 8) { this.state = 'lost'; this.mask = null; }
+      return false;
+    }
+    // Dùng khi màu không phân biệt được vật/nền: chỉ mạng tách vật quyết định còn hay mất.
+    fail() {
+      if (this.state === 'tracking' && ++this.miss > 5) { this.state = 'lost'; this.mask = null; }
+    }
+    _retry(bins, rebin, attempt) {
+      if (attempt(bins)) return true;
+      if (!rebin) return false;
+      const tries = [this.hint, ...[1.2, 0.83, 1.5, 0.67, 2, 0.5].map(k => this.gain * k)];
+      for (const gain of tries) {
+        if (gain < 0.4 || gain > 3 || Math.abs(gain - this.gain) < 0.05) continue;
+        if (attempt(rebin(gain))) { this.gain = gain; return true; }
+      }
+      return false;
+    }
+    reacquire(bins) {
+      const { w, h } = this, all = { x0: 0, y0: 0, x1: w, y1: h };
+      let m = probabilityMask(bins, w, all, this.ref, histogram(bins, w, all), null);
+      m = morph(morph(m, w, h, false), w, h, true);
+      m = morph(morph(m, w, h, true), w, h, false);
+      const { labels, list } = components(m, w, h);
+      let best = null, bestScore = 0;
+      for (const c of list) {
+        const ratio = c.area / this.area;
+        if (ratio < 0.35 || ratio > 2.8) continue;
+        const one = fillHoles(Uint8Array.from(labels, l => l === c.id ? 1 : 0), w, h);
+        const st = maskStats(one, w, h);
+        const sim = bc(histogram(bins, w, st.rect, p => one[p] === 1), this.ref);
+        const score = sim - 0.1 * Math.abs(Math.log(ratio));
+        if (sim > 0.68 && score > bestScore) { best = st; bestScore = score; }
+      }
+      if (!best) return false;
+      this.rect = { ...best.rect }; this.vx = this.vy = 0;
+      this._accept(best);
+      return true;
+    }
+    // Sửa lại bằng mặt nạ từ mạng tách vật (chính xác hơn màu).
+    correct(bins, seg) {
+      if (this.state === 'idle' || !seg) return false;
+      const { w, h } = this;
+      if (seg.area < 30 || seg.area > 0.75 * w * h) return false;
+      const ratio = seg.area / this.area;
+      if (ratio < 0.35 || ratio > 2.8) return false;
+      const hist = histogram(bins, w, seg.rect, p => seg.mask[p] === 1);
+      if (bc(hist, this.ref) < (this.colorReliable ? 0.45 : 0.3)) return false;
+      const diag = Math.hypot(this.rect.x1 - this.rect.x0, this.rect.y1 - this.rect.y0);
+      const jump = Math.hypot(seg.cx - (this.rect.x0 + this.rect.x1) / 2, seg.cy - (this.rect.y0 + this.rect.y1) / 2);
+      if (this.state === 'tracking' && jump > 0.8 * diag) return false;
+      this.fg = mix(this.fg, hist, 0.5); this.ref = mix(this.ref, hist, 0.05);
+      this.bg = this._ringHist(bins, seg.rect, seg.mask);
+      this.colorReliable = bc(this.ref, this.bg) < 0.65;
+      this._accept(seg);
+      return true;
+    }
+  }
+
+  /* ----- Phân loại ----- */
+  function normalize(v) {
+    let n = 0; for (const x of v) n += x * x;
+    n = Math.sqrt(n) || 1;
+    return Float32Array.from(v, x => x / n);
+  }
+  const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+
+  // Điểm mỗi nhãn = trung bình 5 mẫu giống nhất. Từ chối nếu điểm thấp hoặc hai nhãn quá sát nhau.
+  function classify(vec, samples, threshold, margin = 0.02) {
+    const by = new Map();
+    for (const s of samples) {
+      if (s.vec.length !== vec.length) continue;
+      if (!by.has(s.label)) by.set(s.label, []);
+      by.get(s.label).push(dot(vec, s.vec));
+    }
+    const ranking = [...by].map(([label, sims]) => {
+      sims.sort((a, b) => b - a);
+      const top = sims.slice(0, 5);
+      return { label, score: top.reduce((a, b) => a + b, 0) / top.length };
+    }).sort((a, b) => b.score - a.score);
+    const [first, second] = ranking;
+    const ok = !!first && first.score >= threshold && (!second || first.score - second.score >= margin);
+    return { label: ok ? first.label : null, first, second };
+  }
+
+  // Chỉ công bố nhãn khi >= 3 trong 5 khung gần nhất đồng ý (chống nhấp nháy).
+  class Vote {
+    constructor() { this.q = []; }
+    reset() { this.q = []; }
+    push(label) {
+      this.q.push(label); if (this.q.length > 5) this.q.shift();
+      for (const l of this.q) if (l !== null && this.q.filter(x => x === l).length >= 3) return l;
+      return null;
+    }
+  }
+
+  function addSample(samples, label, vec, cap = 60) {
+    const same = samples.filter(s => s.label === label);
+    if (same.length >= cap) return 'full';
+    if (same.some(s => s.vec.length === vec.length && dot(s.vec, vec) > 0.997)) return 'duplicate';
+    samples.push({ label, vec });
+    return 'added';
+  }
+
+  function encodeVec(v) {
+    const u = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+    return btoa(s);
+  }
+  function decodeVec(str) {
+    const s = atob(str);
+    if (s.length % 4) throw new Error('vector hỏng');
+    const u = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+    return new Float32Array(u.buffer);
+  }
+  const FORMAT = 'teachable-camera-v3';
+  function serialize(samples) {
+    return JSON.stringify({ format: FORMAT, samples: samples.map(s => ({ label: s.label, v: encodeVec(s.vec) })) });
+  }
+  function parseSamples(text) {
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('File không phải JSON hợp lệ.'); }
+    if (!data || data.format !== FORMAT)
+      throw new Error('Sai định dạng. Mẫu của bản cũ (v2.1) có lẫn nền nên không dùng được, hãy dạy lại.');
+    if (!Array.isArray(data.samples) || !data.samples.length) throw new Error('File không có mẫu nào.');
+    if (data.samples.length > 3000) throw new Error('File có quá nhiều mẫu.');
+    let dim = 0;
+    return data.samples.map((s, i) => {
+      if (!s || typeof s.label !== 'string' || !s.label.trim() || s.label.length > 40 || typeof s.v !== 'string')
+        throw new Error(`Mẫu #${i + 1} thiếu tên hoặc vector.`);
+      const vec = decodeVec(s.v);
+      dim = dim || vec.length;
+      if (!vec.length || vec.length !== dim || !vec.every(Number.isFinite)) throw new Error(`Mẫu #${i + 1} bị hỏng.`);
+      return { label: s.label.trim(), vec };
+    });
+  }
+
+  root.TC = { toBins, meanLuma, histogram, maskStats, segmentByColor, initFromRect, initFromPoint, Tracker,
+              normalize, dot, classify, Vote, addSample, serialize, parseSamples };
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+
+<script id="app">
 (() => {
   'use strict';
+  const $ = id => document.getElementById(id);
+  const video = $('video'), overlay = $('overlay'), stage = $('stage'), aiView = $('aiView');
+  const predEl = $('pred'), metaEl = $('meta'), statusEl = $('status'), countsEl = $('counts');
+  const labelEl = $('label'), teachBtn = $('teach'), thrEl = $('threshold');
+  const octx = overlay.getContext('2d'), aictx = aiView.getContext('2d');
+  const mk = () => document.createElement('canvas');
+  const snap = mk(), proc = mk(), maskC = mk(), tintC = mk(), crop = mk();
+  const sctx = snap.getContext('2d'), pctx = proc.getContext('2d', { willReadFrequently: true });
+  const mctx = maskC.getContext('2d'), tctx = tintC.getContext('2d'), cctx = crop.getContext('2d');
+  crop.width = crop.height = 224;
 
-  // ---- Hằng số ----
-  const APP_VERSION = 'v2.1-draft';
-  const SPEC_REF = 'SPEC v2.0 (LOCKED) + CHANGE v2.1-draft';
-  const STORAGE_KEY = 'cam_samples_v1';          // giữ nguyên theo SPEC
-  const THRESHOLD = 0.72;                        // KHÔNG hạ ngưỡng
-  const CONFIRM_FRAMES = 3;                      // temporal verification
-  const CROP_RATIO = 0.65;                       // center crop 65%
-  const INPUT_SIZE = 224;                        // kích thước canvas crop
-  const MODEL_OPTS = { version: 2, alpha: 0.5 };
-  const MIN_INTERVAL_MS = 150;                   // giãn cách tối thiểu
-  const MEM_LOG_EVERY_MS = 5000;
+  const tracker = new TC.Tracker(), vote = new TC.Vote();
+  let samples = [], model = null, segmenter = null, BrushMode = null, engine = 'màu (dự phòng)';
+  let teaching = null, pending = null, drag = null, lastInfer = 0, nextNeural = 0, segErrors = 0;
+  let lastResult = null, busy = false, lastTick = 0, shownLabel = null, tickMs = 0;
 
-  // ---- DOM ----
-  const video = document.getElementById('video');
-  const predictionEl = document.getElementById('prediction');
-  const statusEl = document.getElementById('status');
-  const memEl = document.getElementById('mem');
-  const labelInput = document.getElementById('labelInput');
-  const teachBtn = document.getElementById('teachBtn');
-  const exportBtn = document.getElementById('exportBtn');
-  const importBtn = document.getElementById('importBtn');
-  const importFile = document.getElementById('importFile');
-  const clearBtn = document.getElementById('clearBtn');
-  const countsEl = document.getElementById('counts');
+  const say = msg => { statusEl.textContent = msg; };
 
-  // Canvas crop tái sử dụng (không tạo mới mỗi frame)
-  const cropCanvas = document.createElement('canvas');
-  cropCanvas.width = INPUT_SIZE;
-  cropCanvas.height = INPUT_SIZE;
-  const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: false });
-
-  // ---- Trạng thái ----
-  let model = null;
-  let stream = null;
-  let samples = [];            // [{ label, vec }] - đa mẫu, không gộp
-  let teaching = null;         // nhãn đang dạy hoặc null
-  let lastCapture = 0;
-  let running = false;
-  let busy = false;            // khóa chống inference chồng lấn
-  let confirm = { label: null, streak: 0 }; // temporal verification
-  let lastMemLog = 0;
-
-  // ---- Tiện ích ----
-  const setStatus = msg => { statusEl.textContent = msg; };
-  const round6 = v => Math.round(v * 1e6) / 1e6;
-
-  function normalize(v) {
-    let n = 0;
-    for (const x of v) n += x * x;
-    n = Math.sqrt(n) || 1;
-    return v.map(x => x / n);
-  }
-
-  // Vectors đã chuẩn hóa L2 nên dot = cosine similarity
-  function dot(a, b) {
-    if (a.length !== b.length) return -1;
-    let s = 0;
-    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
-    return s;
-  }
-
-  function sanitize(list) {
-    if (!Array.isArray(list)) throw new Error('Dữ liệu không phải danh sách mẫu');
-    return list
-      .filter(s => s && typeof s.label === 'string' && s.label.trim() &&
-                   Array.isArray(s.vec) && s.vec.length > 0 && s.vec.every(Number.isFinite))
-      .map(s => ({ label: s.label.trim(), vec: normalize(s.vec) }));
-  }
-
-  function serialize(list) {
-    return list.map(s => ({ label: s.label, vec: s.vec.map(round6) }));
-  }
-
-  function loadSamples() {
+  /* ----- Lưu trữ: IndexedDB (localStorage đầy sau vài chục giây dạy) ----- */
+  const openDb = () => new Promise((res, rej) => {
+    const r = indexedDB.open('teachable-camera-v3', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  async function dbRun(mode, fn) {
+    const db = await openDb();
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return [];
-      return sanitize(JSON.parse(raw));
-    } catch (e) {
-      console.warn('Không đọc được localStorage:', e);
-      setStatus('Dữ liệu đã lưu bị lỗi, bắt đầu với bộ mẫu rỗng.');
-      return [];
-    }
+      return await new Promise((res, rej) => {
+        const tx = db.transaction('kv', mode), req = fn(tx.objectStore('kv'));
+        tx.oncomplete = () => res(req.result); tx.onerror = tx.onabort = () => rej(tx.error);
+      });
+    } finally { db.close(); }
   }
-
-  function saveSamples() {
+  async function save() {
+    try { await dbRun('readwrite', s => s.put(samples, 'samples')); }
+    catch (e) { say('KHÔNG LƯU ĐƯỢC mẫu (' + (e && e.name) + '). Hãy bấm Xuất để giữ lại.'); }
+  }
+  async function load() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serialize(samples)));
-    } catch (e) {
-      setStatus('Không lưu được localStorage: ' + e.message);
-    }
+      const v = await dbRun('readonly', s => s.get('samples'));
+      if (Array.isArray(v)) samples = v.filter(s => s && typeof s.label === 'string' && s.vec instanceof Float32Array);
+    } catch (e) { say('Trình duyệt không cho lưu, mẫu sẽ mất khi đóng trang.'); }
+    try { if (!samples.length && localStorage.getItem('cam_samples_v21')) say('Mẫu bản v2.1 có lẫn nền nên không dùng lại. Hãy dạy lại vật.'); } catch {}
+    renderCounts();
   }
 
-  // ---- Nhận diện đa mẫu: lấy điểm cao nhất của mỗi nhãn ----
-  function predict(vec) {
-    if (!samples.length) return null;
-    const best = new Map();
-    for (const s of samples) {
-      const d = dot(vec, s.vec);
-      const prev = best.get(s.label);
-      if (prev === undefined || d > prev) best.set(s.label, d);
-    }
-    let topLabel = null, topScore = -Infinity;
-    for (const [label, score] of best) {
-      if (score > topScore) { topScore = score; topLabel = label; }
-    }
-    return { label: topLabel, score: topScore, accepted: topScore >= THRESHOLD };
-  }
-
-  // ---- Center crop 65% qua canvas tái sử dụng, trích embedding, dispose tensor ----
-  function cropFrameToCanvas() {
-    const vw = video.videoWidth, vh = video.videoHeight;
-    const sw = vw * CROP_RATIO, sh = vh * CROP_RATIO;
-    const sx = (vw - sw) / 2, sy = (vh - sh) / 2;
-    cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, INPUT_SIZE, INPUT_SIZE);
-    return cropCanvas;
-  }
-
-  async function getEmbedding() {
-    const input = cropFrameToCanvas();
-    const t = model.infer(input, true);
-    try {
-      const arr = await t.data();
-      return normalize(Array.from(arr));
-    } finally {
-      t.dispose();
-    }
-  }
-
-  // ---- Log bộ nhớ tensor gọn ----
-  function logMemory(now) {
-    if (now - lastMemLog < MEM_LOG_EVERY_MS) return;
-    lastMemLog = now;
-    const m = tf.memory();
-    const mb = (m.numBytes / 1048576).toFixed(1);
-    const text = `tensors:${m.numTensors} ram:${mb}MB`;
-    memEl.textContent = text;
-    console.log('[tf.memory]', text, 'unreliable:', m.unreliable);
-  }
-
-  // ---- Hiển thị ----
   function renderCounts() {
-    countsEl.textContent = '';
-    const counts = new Map();
-    for (const s of samples) counts.set(s.label, (counts.get(s.label) || 0) + 1);
-    const total = document.createElement('div');
-    total.textContent = `Tổng: ${samples.length} mẫu`;
-    countsEl.appendChild(total);
-    for (const [label, n] of counts) {
-      const row = document.createElement('div');
-      const name = document.createElement('span');
-      name.textContent = label;
-      const num = document.createElement('span');
-      num.textContent = n;
-      row.append(name, num);
-      countsEl.appendChild(row);
+    const map = new Map();
+    samples.forEach(s => map.set(s.label, (map.get(s.label) || 0) + 1));
+    countsEl.replaceChildren(...[...map].map(([label, n]) => {
+      const chip = document.createElement('span'); chip.className = 'chip';
+      chip.append(`${label}: ${n}`);
+      const x = document.createElement('button'); x.textContent = '×'; x.setAttribute('aria-label', 'Xóa ' + label);
+      x.onclick = () => {
+        if (!confirm(`Xóa các mẫu của "${label}"?`)) return;
+        samples = samples.filter(s => s.label !== label); vote.reset(); renderCounts(); save();
+      };
+      chip.append(x); return chip;
+    }));
+  }
+
+  /* ----- Kích thước ----- */
+  function syncSizes() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const k = Math.min(1, 960 / Math.max(vw, vh)), p = 224 / Math.max(vw, vh);
+    const sw = Math.round(vw * k), sh = Math.round(vh * k);
+    if (snap.width !== sw || snap.height !== sh) {
+      snap.width = sw; snap.height = sh;
+      proc.width = maskC.width = tintC.width = Math.round(vw * p);
+      proc.height = maskC.height = tintC.height = Math.round(vh * p);
+      stage.style.setProperty('--ar', vw / vh);   // khung hiển thị đúng tỉ lệ video => tọa độ khớp 1:1
+      tracker.reset(); vote.reset();
     }
   }
 
-  function renderPrediction(res) {
-    if (teaching) {
-      predictionEl.textContent = `Đang dạy: ${teaching}`;
-      return;
-    }
-    if (!res) {
-      predictionEl.textContent = 'Chưa có mẫu';
-      return;
-    }
-    const pct = (res.score * 100).toFixed(1) + '%';
-    if (!res.accepted) {
-      predictionEl.textContent = `Không rõ (${pct})`;
-      return;
-    }
-    if (confirm.streak >= CONFIRM_FRAMES) {
-      predictionEl.textContent = `${res.label} (${pct})`;
-    } else {
-      predictionEl.textContent = `Đang xác nhận ${res.label} (${confirm.streak}/${CONFIRM_FRAMES})`;
-    }
-  }
-
-  // Cập nhật bộ đếm xác nhận theo kết quả từng frame
-  function updateConfirm(res) {
-    if (!res || !res.accepted) {
-      confirm = { label: null, streak: 0 };
-      return;
-    }
-    if (confirm.label === res.label) {
-      confirm.streak++;
-    } else {
-      confirm = { label: res.label, streak: 1 };
-    }
-  }
-
-  // ---- Vòng lặp chính: một inference tại một thời điểm ----
-  async function loop() {
-    while (running) {
-      const start = performance.now();
-      if (!busy) {
-        busy = true;
+  /* ----- Mạng tách vật MediaPipe (tùy chọn) ----- */
+  async function loadSegmenter() {
+    const models = [
+      'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/latest/interactive_segmentation.task',
+      'https://huggingface.co/litert-community/MediaPipe-InteractiveSegmenter-MagicTouch/resolve/main/interactive_segmentation.task'
+    ];
+    for (const ver of ['1', 'latest']) {
+      let vision, files;
+      const base = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${ver}`;
+      try {
+        vision = await import(base + '/vision_bundle.mjs');
+        files = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
+      } catch (e) { console.warn('MediaPipe', ver, e); continue; }
+      for (const url of models) for (const delegate of ['GPU', 'CPU']) {
         try {
-          const vec = await getEmbedding();
-          const now = performance.now();
-          if (teaching) {
-            if (now - lastCapture >= MIN_INTERVAL_MS) {
-              samples.push({ label: teaching, vec });
-              lastCapture = now;
-              renderCounts();
-            }
-            renderPrediction(null);
-          } else {
-            const res = predict(vec);
-            updateConfirm(res);
-            renderPrediction(res);
-          }
-          logMemory(now);
-        } catch (e) {
-          console.error(e);
-          setStatus('Lỗi suy luận: ' + e.message);
-          await new Promise(r => setTimeout(r, 500));
-        } finally {
-          busy = false;
-        }
+          const s = await vision.InteractiveSegmenter.createFromOptions(files, { baseOptions: { modelAssetPath: url, delegate } });
+          if (typeof s.setImage !== 'function') { s.close?.(); throw new Error('API cũ'); }
+          BrushMode = vision.BrushMode; segmenter = s; engine = 'AI MediaPipe';
+          return true;
+        } catch (e) { console.warn('MediaPipe', delegate, e); }
       }
-      // Giãn cách tự điều chỉnh theo thời gian đã dùng, không khóa cứng FPS
-      const elapsed = performance.now() - start;
-      const wait = Math.max(0, MIN_INTERVAL_MS - elapsed);
-      await new Promise(r => setTimeout(r, wait));
+    }
+    return false;
+  }
+
+  // Trả về mặt nạ cỡ proc từ mạng tách vật, hoặc null.
+  function neuralSegment(px, py) {
+    if (!segmenter) return null;
+    const t0 = performance.now();
+    let result = null;
+    try {
+      segmenter.setImage(snap);
+      result = segmenter.segment([{ brushMode: BrushMode?.POSITIVE ?? 1,
+        point: [{ x: px / proc.width, y: py / proc.height }], isCompleted: true }]);
+      const out = result.confidenceMasks?.[0] ?? result;
+      const conf = out.getAsFloat32Array(), mw = out.width, mh = out.height;
+      const w = proc.width, h = proc.height, m = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+        m[y * w + x] = conf[Math.min(mh - 1, ((y + 0.5) * mh / h) | 0) * mw + Math.min(mw - 1, ((x + 0.5) * mw / w) | 0)] > 0.5 ? 1 : 0;
+      segErrors = 0;
+      return TC.maskStats(m, w, h);
+    } catch (e) {
+      console.warn(e);
+      if (++segErrors >= 3) { segmenter = null; engine = 'màu (dự phòng)'; say('Mạng tách vật lỗi, chuyển sang tách theo màu.'); }
+      return null;
+    } finally {
+      result?.close?.();
+      // máy chậm thì gọi thưa hơn; giữa hai lần gọi vẫn bám bằng màu
+      nextNeural = performance.now() + Math.max(150, 2.5 * (performance.now() - t0));
     }
   }
 
-  // ---- Nút giữ để dạy ----
-  teachBtn.addEventListener('pointerdown', e => {
-    if (!model) return;
-    const label = labelInput.value.trim();
-    if (!label) { setStatus('Nhập nhãn trước khi dạy.'); return; }
-    e.preventDefault();
-    teaching = label;
-    lastCapture = 0;
-    confirm = { label: null, streak: 0 };
-    teachBtn.classList.add('active');
-    try { teachBtn.setPointerCapture(e.pointerId); } catch (_) {}
-  });
+  function doSelect(bins, sel, frame) {
+    const w = proc.width, h = proc.height;
+    let seg = null;
+    if (sel.rect) {
+      const r = { x0: sel.rect.x0 * w, y0: sel.rect.y0 * h, x1: sel.rect.x1 * w, y1: sel.rect.y1 * h };
+      const n = neuralSegment((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2);
+      seg = n && n.area > 30 && n.area < 1.3 * (r.x1 - r.x0) * (r.y1 - r.y0) ? n : TC.initFromRect(bins, w, h, r);
+    } else {
+      const n = neuralSegment(sel.x * w, sel.y * h);
+      seg = n && n.area > 30 && n.area < 0.7 * w * h ? n : TC.initFromPoint(bins, w, h, sel.x * w, sel.y * h);
+    }
+    vote.reset(); shownLabel = null;
+    if (seg) { tracker.init(bins, w, h, seg); tracker.luma0 = TC.meanLuma(frame); say(!segmenter && !tracker.colorReliable ? 'Màu vật quá giống nền: khung có thể trượt. Đổi nền hoặc kéo khung sát vật.' : ''); }
+    else { tracker.reset(); say('Chưa tách được vật. Hãy kéo một khung bao quanh vật.'); }
+  }
 
-  const endTeach = () => {
-    if (!teaching) return;
-    teaching = null;
-    teachBtn.classList.remove('active');
-    saveSamples();
-    renderCounts();
+  /* ----- Ảnh đưa vào AI: cắt vuông quanh vật, TÔ XÁM toàn bộ nền ----- */
+  function makeCrop() {
+    const w = proc.width, h = proc.height, m = tracker.mask;
+    const img = mctx.createImageData(w, h);
+    for (let p = 0; p < m.length; p++) img.data[p * 4 + 3] = m[p] ? 255 : 0;
+    mctx.putImageData(img, 0, 0);
+    const s = TC.maskStats(m, w, h).rect;
+    const kx = snap.width / w, ky = snap.height / h;
+    const side = Math.max((s.x1 - s.x0) * kx, (s.y1 - s.y0) * ky) * 1.12;
+    const sx = (s.x0 + s.x1) / 2 * kx - side / 2, sy = (s.y0 + s.y1) / 2 * ky - side / 2;
+    cctx.globalCompositeOperation = 'source-over';
+    cctx.clearRect(0, 0, 224, 224);
+    cctx.drawImage(snap, sx, sy, side, side, 0, 0, 224, 224);
+    cctx.globalCompositeOperation = 'destination-in';
+    cctx.drawImage(maskC, sx / kx, sy / ky, side / kx, side / ky, 0, 0, 224, 224);
+    cctx.globalCompositeOperation = 'destination-over';
+    cctx.fillStyle = 'rgb(128,128,128)'; cctx.fillRect(0, 0, 224, 224);
+    cctx.globalCompositeOperation = 'source-over';
+    aictx.drawImage(crop, 0, 0);
+  }
+
+  async function embed() {
+    const t = model.infer(crop, true);
+    try { return TC.normalize(await t.data()); } finally { t.dispose(); }
+  }
+
+  async function recognise() {
+    const now = performance.now();
+    if (!model || now - lastInfer < (teaching ? 250 : 200)) return;
+    lastInfer = now;
+    makeCrop();
+    const vec = await embed();
+    if (teaching) {
+      const r = TC.addSample(samples, teaching, vec);
+      const n = samples.filter(s => s.label === teaching).length;
+      predEl.textContent = `Đang dạy: ${teaching} (${n})`;
+      say(r === 'duplicate' ? 'Hãy xoay / đổi góc vật để thêm mẫu mới.' : r === 'full' ? 'Đã đủ 60 mẫu cho vật này.' : '');
+      if (r === 'added') renderCounts();
+      return;
+    }
+    if (!samples.length) { predEl.textContent = 'Chưa có mẫu - giữ nút để dạy'; return; }
+    lastResult = TC.classify(vec, samples, +thrEl.value);
+    shownLabel = vote.push(lastResult.label);
+    const f = lastResult.first, s = lastResult.second;
+    predEl.textContent = shownLabel ? `${shownLabel} (${(f.score * 100).toFixed(0)}%)` : 'Không rõ';
+    metaEl.dataset.rank = f ? `${f.label} ${f.score.toFixed(2)}${s ? ` | ${s.label} ${s.score.toFixed(2)}` : ''}` : '';
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.round(overlay.clientWidth * dpr), H = Math.round(overlay.clientHeight * dpr);
+    if (overlay.width !== W || overlay.height !== H) { overlay.width = W; overlay.height = H; }
+    octx.clearRect(0, 0, W, H);
+    if (drag && drag.rect) {
+      const r = drag.rect;
+      octx.strokeStyle = '#fff'; octx.lineWidth = 2 * dpr; octx.setLineDash([8, 6]);
+      octx.strokeRect(r.x0 * W, r.y0 * H, (r.x1 - r.x0) * W, (r.y1 - r.y0) * H); octx.setLineDash([]);
+    }
+    if (tracker.state !== 'tracking') return;
+    const color = teaching ? '#ff9800' : shownLabel ? '#00e676' : '#ffeb3b';
+    if (tracker.mask && !tracker.miss) {
+      const img = tctx.createImageData(tintC.width, tintC.height);
+      for (let p = 0; p < tracker.mask.length; p++) if (tracker.mask[p]) img.data.set([0, 230, 255, 70], p * 4);
+      tctx.putImageData(img, 0, 0);
+      octx.drawImage(tintC, 0, 0, W, H);
+    }
+    const kx = W / proc.width, ky = H / proc.height, r = tracker.rect;
+    const x = r.x0 * kx, y = r.y0 * ky, w = (r.x1 - r.x0) * kx, h = (r.y1 - r.y0) * ky, c = Math.min(w, h) * 0.25;
+    octx.strokeStyle = color; octx.lineWidth = 4 * dpr;
+    octx.beginPath();
+    for (const [px, py, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
+      octx.moveTo(px + dx * c, py); octx.lineTo(px, py); octx.lineTo(px, py + dy * c);
+    }
+    octx.stroke();
+    const tag = teaching ? `DẠY: ${teaching}` : shownLabel || 'Đang bám';
+    octx.font = `bold ${14 * dpr}px system-ui`;
+    const tw = octx.measureText(tag).width + 14 * dpr, th = 22 * dpr, ty = y >= th ? y - th : y;
+    octx.fillStyle = color; octx.fillRect(x, ty, tw, th);
+    octx.fillStyle = '#000'; octx.fillText(tag, x + 7 * dpr, ty + 16 * dpr);
+  }
+
+  async function tick() {
+    if (!video.videoWidth) return;
+    const t0 = performance.now();
+    syncSizes();
+    sctx.drawImage(video, 0, 0, snap.width, snap.height);       // cùng 1 khung cho bám + cắt
+    pctx.drawImage(snap, 0, 0, proc.width, proc.height);
+    const frame = pctx.getImageData(0, 0, proc.width, proc.height);
+    let bins = TC.toBins(frame, pending ? 1 : tracker.gain);
+    let fresh = false;                       // mặt nạ có đúng với khung hình này không
+    const neuralDue = () => segmenter && tracker.state !== 'idle' && performance.now() >= nextNeural;
+    const neuralFix = () => { const seg = neuralSegment(tracker.ix, tracker.iy); return !!seg && tracker.correct(bins, seg); };
+    if (pending) {
+      const sel = pending; pending = null; doSelect(bins, sel, frame);
+      fresh = tracker.state === 'tracking';
+    } else if (segmenter && tracker.state !== 'idle' && !tracker.colorReliable) {
+      // vật trùng màu nền: không tin bám màu, giữ khung cũ cho đến lần chạy AI kế tiếp
+      if (neuralDue()) { fresh = neuralFix(); if (!fresh) tracker.fail(); }
+    } else {
+      const gain = tracker.gain;
+      fresh = tracker.update(bins, g => TC.toBins(frame, g), TC.meanLuma(frame));
+      if (tracker.gain !== gain) bins = TC.toBins(frame, tracker.gain);
+      if (neuralDue() && neuralFix()) fresh = true;
+    }
+    if (tracker.state === 'tracking' && !tracker.miss) { if (fresh && tracker.mask) await recognise(); }
+    else {
+      vote.reset(); shownLabel = null; delete metaEl.dataset.rank; aictx.clearRect(0, 0, 224, 224);
+      predEl.textContent = tracker.state === 'idle' ? 'Chạm vào vật (hoặc kéo khung)' :
+        tracker.state === 'lost' ? 'Mất dấu - đưa vật lại hoặc chạm vào vật' : 'Đang tìm...';
+    }
+    draw();
+    tickMs = 0.8 * tickMs + 0.2 * (performance.now() - t0);
+    metaEl.textContent = `Tách nền: ${engine} | ${tickMs.toFixed(0)} ms/khung` + (metaEl.dataset.rank ? ` | ${metaEl.dataset.rank}` : '');
+  }
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+    if (busy || document.hidden || now - lastTick < 55) return;
+    busy = true; lastTick = now;
+    tick().catch(e => { console.error(e); say('Lỗi xử lý: ' + e.message); })   // một lỗi không làm đơ cả app
+      .finally(() => { busy = false; });
+  }
+
+  /* ----- Chạm / kéo chọn vật ----- */
+  const pos = e => {
+    const b = overlay.getBoundingClientRect();
+    return { x: Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), y: Math.max(0, Math.min(1, (e.clientY - b.top) / b.height)) };
   };
-  teachBtn.addEventListener('pointerup', endTeach);
-  teachBtn.addEventListener('pointercancel', endTeach);
+  overlay.addEventListener('pointerdown', e => { overlay.setPointerCapture(e.pointerId); drag = { start: pos(e), rect: null }; });
+  overlay.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const a = drag.start, b = pos(e);
+    drag.rect = Math.abs(a.x - b.x) > 0.06 && Math.abs(a.y - b.y) > 0.06
+      ? { x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) } : null;
+  });
+  overlay.addEventListener('pointerup', () => { if (drag) pending = drag.rect ? { rect: drag.rect } : drag.start; drag = null; });
+  overlay.addEventListener('pointercancel', () => { drag = null; });
+
+  /* ----- Dạy ----- */
+  function startTeach() {
+    const lbl = labelEl.value.trim();
+    if (!model || teaching) return;
+    if (!lbl) { say('Nhập tên vật trước.'); labelEl.focus(); return; }
+    labelEl.blur();
+    if (tracker.state !== 'tracking') pending = { x: 0.5, y: 0.5 };   // chưa chọn: lấy vật giữa màn hình
+    teaching = lbl; teachBtn.classList.add('active');
+  }
+  function stopTeach() {
+    if (!teaching) return;
+    teaching = null; teachBtn.classList.remove('active'); vote.reset(); save(); renderCounts();
+  }
+  teachBtn.addEventListener('pointerdown', e => { e.preventDefault(); teachBtn.setPointerCapture(e.pointerId); startTeach(); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) teachBtn.addEventListener(ev, stopTeach);
+  teachBtn.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); startTeach(); } });
+  teachBtn.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') stopTeach(); });
   teachBtn.addEventListener('contextmenu', e => e.preventDefault());
+  window.addEventListener('blur', stopTeach);
+  document.addEventListener('visibilitychange', stopTeach);
 
-  // ---- Xóa mẫu ----
-  clearBtn.addEventListener('click', () => {
-    if (!confirm_dialog('Xóa toàn bộ mẫu đã dạy?')) return;
-    samples = [];
-    confirm = { label: null, streak: 0 };
-    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
-    renderCounts();
-    renderPrediction(null);
-    setStatus('Đã xóa toàn bộ mẫu.');
-  });
-
-  function confirm_dialog(msg) { return window.confirm(msg); }
-
-  // ---- Xuất JSON ----
-  exportBtn.addEventListener('click', () => {
-    const payload = {
-      app: 'Teachable_Camera',
-      spec: SPEC_REF,
-      version: APP_VERSION,
-      model: 'mobilenet_v2_alpha_0.5',
-      exported_at: new Date().toISOString(),
-      samples: serialize(samples)
-    };
-    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cam_samples_${Date.now()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  $('unselect').onclick = () => { tracker.reset(); pending = null; say(''); };
+  thrEl.oninput = () => { $('thrOut').textContent = (+thrEl.value).toFixed(2); };
+  $('clear').onclick = () => {
+    if (!confirm('Xóa toàn bộ mẫu?')) return;
+    samples = []; vote.reset(); renderCounts(); save();
+  };
+  $('exportBtn').onclick = () => {
+    if (!samples.length) return say('Chưa có mẫu để xuất.');
+    const url = URL.createObjectURL(new Blob([TC.serialize(samples)], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = `samples_${Date.now()}.json`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatus(`Đã xuất ${samples.length} mẫu.`);
-  });
-
-  // ---- Nhập JSON (thay thế bộ mẫu) ----
-  importBtn.addEventListener('click', () => importFile.click());
-  importFile.addEventListener('change', async e => {
-    const f = e.target.files[0];
-    e.target.value = '';
+  };
+  const fileInput = $('importFile');
+  $('importBtn').onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const f = fileInput.files[0]; fileInput.value = '';
     if (!f) return;
     try {
-      const data = JSON.parse(await f.text());
-      const list = Array.isArray(data) ? data : data && data.samples;
-      const clean = sanitize(list);
-      if (!clean.length) throw new Error('File không có mẫu hợp lệ');
-      const dim = clean[0].vec.length;
-      if (clean.some(s => s.vec.length !== dim)) throw new Error('Các vector không cùng kích thước');
-      samples = clean;
-      confirm = { label: null, streak: 0 };
-      saveSamples();
-      renderCounts();
-      renderPrediction(null);
-      setStatus(`Đã nhập ${clean.length} mẫu.`);
-    } catch (err) {
-      setStatus('Nhập thất bại: ' + err.message);
-    }
-  });
+      if (f.size > 30e6) throw new Error('File quá lớn.');
+      const list = TC.parseSamples(await f.text());
+      if (samples.length && !confirm(`Thay ${samples.length} mẫu hiện có bằng ${list.length} mẫu trong file?`)) return;
+      samples = list; vote.reset(); renderCounts(); await save(); say(`Đã nhập ${list.length} mẫu.`);
+    } catch (e) { say('Không nhập được: ' + e.message); }
+  };
 
-  // ---- Khởi động ----
-  async function setupBackend() {
-    try { await tf.setBackend('webgl'); } catch (e) { console.warn('WebGL không khả dụng:', e); }
-    await tf.ready();
-    console.log('TF backend:', tf.getBackend(), 'app', APP_VERSION);
-  }
-
-  async function boot() {
-    samples = loadSamples();
-    renderCounts();
+  /* ----- Khởi động ----- */
+  async function start() {
+    await load();
     try {
-      if (!window.isSecureContext) throw new Error('Cần HTTPS hoặc localhost để mở camera');
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Trình duyệt không hỗ trợ camera');
-      }
-      setStatus('Đang mở camera sau...');
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false
-      });
-      video.srcObject = stream;
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Cần mở trang qua HTTPS hoặc localhost.');
+      video.srcObject = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
       await video.play();
-
-      setStatus('Đang tải MobileNet v2 (alpha 0.5)...');
-      await setupBackend();
-      model = await mobilenet.load(MODEL_OPTS);
-
-      setStatus('Sẵn sàng.');
-      teachBtn.disabled = false;
-      running = true;
-      loop();
-    } catch (err) {
-      console.error(err);
-      setStatus('Lỗi: ' + err.message);
+    } catch (e) {
+      predEl.textContent = 'Không mở được camera';
+      say(e.name === 'NotAllowedError' ? 'Bạn chưa cho phép camera. Cấp quyền rồi tải lại trang.' :
+          e.name === 'NotFoundError' ? 'Không tìm thấy camera.' : e.message);
+      return;
     }
+    requestAnimationFrame(loop);
+    try {
+      if (!window.tf || !window.mobilenet) throw new Error('không tải được thư viện từ CDN');
+      await tf.setBackend('webgl').catch(() => {}); await tf.ready();
+      model = await mobilenet.load({ version: 2, alpha: 0.5 });
+      teachBtn.disabled = false;
+    } catch (e) { say('Không tải được AI nhận diện: ' + e.message + '. Kiểm tra mạng rồi tải lại.'); return; }
+    if (!await loadSegmenter()) say('Không tải được mạng tách vật, đang tách nền theo màu (kém hơn khi vật trùng màu nền).');
   }
 
-  boot();
+  window.tcDebug = () => ({
+    state: tracker.state, miss: tracker.miss, engine, samples: samples.length, label: shownLabel,
+    first: lastResult?.first, tickMs, model: !!model,
+    box: tracker.rect && { x: tracker.rect.x0 / proc.width, y: tracker.rect.y0 / proc.height,
+      w: (tracker.rect.x1 - tracker.rect.x0) / proc.width, h: (tracker.rect.y1 - tracker.rect.y0) / proc.height }
+  });
+  start();
 })();
 </script>
 </body>
-</html><!DOCTYPE html>
-<html lang="vi">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Teachable Camera (v2.1-draft)</title>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
-<style>
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; }
-  #stage { position: relative; width: 100%; max-width: 520px; margin: 0 auto; aspect-ratio: 3 / 4; background: #000; overflow: hidden; }
-  #video { width: 100%; height: 100%; object-fit: cover; }
-  #overlay { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
-  #prediction { font-size: 1.6rem; font-weight: 700; min-height: 2rem; }
-  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; }
-  #mem { font-size: .7rem; opacity: .5; }
-  .panel { max-width: 520px; margin: 0 auto; padding: 12px; display: grid; gap: 10px; }
-  input[type=text] { font-size: 1rem; padding: 10px; border-radius: 8px; border: 1px solid #444; background: #222; color: #eee; }
-  button { font-size: 1rem; padding: 12px; border-radius: 8px; border: none; background: #1e88e5; color: #fff; cursor: pointer; }
-  button:disabled { background: #444; color: #888; cursor: default; }
-  #teachBtn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  #teachBtn.active { background: #c62828; }
-  #clearBtn { background: #6d4c41; }
-  .row { display: flex; gap: 8px; }
-  .row > button { flex: 1 1 0; }
-  #counts { font-size: .9rem; }
-  #counts div { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px solid #222; }
-</style>
-</head>
-<body>
-<div id="stage">
-  <video id="video" playsinline muted autoplay></video>
-  <div id="overlay">
-    <div id="prediction">—</div>
-    <div id="status">Khởi động...</div>
-    <div id="mem"></div>
-  </div>
-</div>
-
-<div class="panel">
-  <input id="labelInput" type="text" maxlength="40" placeholder="Nhập nhãn (ví dụ: Cốc)" />
-  <button id="teachBtn" disabled>Giữ để dạy nhãn này</button>
-  <div class="row">
-    <button id="exportBtn">Xuất JSON</button>
-    <button id="importBtn">Nhập JSON</button>
-    <button id="clearBtn">Xóa mẫu</button>
-  </div>
-  <input id="importFile" type="file" accept="application/json,.json" hidden />
-  <div id="counts"></div>
-</div>
-
-<script>
-(() => {
-  'use strict';
-
-  // ---- Hằng số ----
-  const APP_VERSION = 'v2.1-draft';
-  const SPEC_REF = 'SPEC v2.0 (LOCKED) + CHANGE v2.1-draft';
-  const STORAGE_KEY = 'cam_samples_v1';          // giữ nguyên theo SPEC
-  const THRESHOLD = 0.72;                        // KHÔNG hạ ngưỡng
-  const CONFIRM_FRAMES = 3;                      // temporal verification
-  const CROP_RATIO = 0.65;                       // center crop 65%
-  const INPUT_SIZE = 224;                        // kích thước canvas crop
-  const MODEL_OPTS = { version: 2, alpha: 0.5 };
-  const MIN_INTERVAL_MS = 150;                   // giãn cách tối thiểu
-  const MEM_LOG_EVERY_MS = 5000;
-
-  // ---- DOM ----
-  const video = document.getElementById('video');
-  const predictionEl = document.getElementById('prediction');
-  const statusEl = document.getElementById('status');
-  const memEl = document.getElementById('mem');
-  const labelInput = document.getElementById('labelInput');
-  const teachBtn = document.getElementById('teachBtn');
-  const exportBtn = document.getElementById('exportBtn');
-  const importBtn = document.getElementById('importBtn');
-  const importFile = document.getElementById('importFile');
-  const clearBtn = document.getElementById('clearBtn');
-  const countsEl = document.getElementById('counts');
-
-  // Canvas crop tái sử dụng (không tạo mới mỗi frame)
-  const cropCanvas = document.createElement('canvas');
-  cropCanvas.width = INPUT_SIZE;
-  cropCanvas.height = INPUT_SIZE;
-  const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: false });
-
-  // ---- Trạng thái ----
-  let model = null;
-  let stream = null;
-  let samples = [];            // [{ label, vec }] - đa mẫu, không gộp
-  let teaching = null;         // nhãn đang dạy hoặc null
-  let lastCapture = 0;
-  let running = false;
-  let busy = false;            // khóa chống inference chồng lấn
-  let confirm = { label: null, streak: 0 }; // temporal verification
-  let lastMemLog = 0;
-
-  // ---- Tiện ích ----
-  const setStatus = msg => { statusEl.textContent = msg; };
-  const round6 = v => Math.round(v * 1e6) / 1e6;
-
-  function normalize(v) {
-    let n = 0;
-    for (const x of v) n += x * x;
-    n = Math.sqrt(n) || 1;
-    return v.map(x => x / n);
-  }
-
-  // Vectors đã chuẩn hóa L2 nên dot = cosine similarity
-  function dot(a, b) {
-    if (a.length !== b.length) return -1;
-    let s = 0;
-    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
-    return s;
-  }
-
-  function sanitize(list) {
-    if (!Array.isArray(list)) throw new Error('Dữ liệu không phải danh sách mẫu');
-    return list
-      .filter(s => s && typeof s.label === 'string' && s.label.trim() &&
-                   Array.isArray(s.vec) && s.vec.length > 0 && s.vec.every(Number.isFinite))
-      .map(s => ({ label: s.label.trim(), vec: normalize(s.vec) }));
-  }
-
-  function serialize(list) {
-    return list.map(s => ({ label: s.label, vec: s.vec.map(round6) }));
-  }
-
-  function loadSamples() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return [];
-      return sanitize(JSON.parse(raw));
-    } catch (e) {
-      console.warn('Không đọc được localStorage:', e);
-      setStatus('Dữ liệu đã lưu bị lỗi, bắt đầu với bộ mẫu rỗng.');
-      return [];
-    }
-  }
-
-  function saveSamples() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serialize(samples)));
-    } catch (e) {
-      setStatus('Không lưu được localStorage: ' + e.message);
-    }
-  }
-
-  // ---- Nhận diện đa mẫu: lấy điểm cao nhất của mỗi nhãn ----
-  function predict(vec) {
-    if (!samples.length) return null;
-    const best = new Map();
-    for (const s of samples) {
-      const d = dot(vec, s.vec);
-      const prev = best.get(s.label);
-      if (prev === undefined || d > prev) best.set(s.label, d);
-    }
-    let topLabel = null, topScore = -Infinity;
-    for (const [label, score] of best) {
-      if (score > topScore) { topScore = score; topLabel = label; }
-    }
-    return { label: topLabel, score: topScore, accepted: topScore >= THRESHOLD };
-  }
-
-  // ---- Center crop 65% qua canvas tái sử dụng, trích embedding, dispose tensor ----
-  function cropFrameToCanvas() {
-    const vw = video.videoWidth, vh = video.videoHeight;
-    const sw = vw * CROP_RATIO, sh = vh * CROP_RATIO;
-    const sx = (vw - sw) / 2, sy = (vh - sh) / 2;
-    cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, INPUT_SIZE, INPUT_SIZE);
-    return cropCanvas;
-  }
-
-  async function getEmbedding() {
-    const input = cropFrameToCanvas();
-    const t = model.infer(input, true);
-    try {
-      const arr = await t.data();
-      return normalize(Array.from(arr));
-    } finally {
-      t.dispose();
-    }
-  }
-
-  // ---- Log bộ nhớ tensor gọn ----
-  function logMemory(now) {
-    if (now - lastMemLog < MEM_LOG_EVERY_MS) return;
-    lastMemLog = now;
-    const m = tf.memory();
-    const mb = (m.numBytes / 1048576).toFixed(1);
-    const text = `tensors:${m.numTensors} ram:${mb}MB`;
-    memEl.textContent = text;
-    console.log('[tf.memory]', text, 'unreliable:', m.unreliable);
-  }
-
-  // ---- Hiển thị ----
-  function renderCounts() {
-    countsEl.textContent = '';
-    const counts = new Map();
-    for (const s of samples) counts.set(s.label, (counts.get(s.label) || 0) + 1);
-    const total = document.createElement('div');
-    total.textContent = `Tổng: ${samples.length} mẫu`;
-    countsEl.appendChild(total);
-    for (const [label, n] of counts) {
-      const row = document.createElement('div');
-      const name = document.createElement('span');
-      name.textContent = label;
-      const num = document.createElement('span');
-      num.textContent = n;
-      row.append(name, num);
-      countsEl.appendChild(row);
-    }
-  }
-
-  function renderPrediction(res) {
-    if (teaching) {
-      predictionEl.textContent = `Đang dạy: ${teaching}`;
-      return;
-    }
-    if (!res) {
-      predictionEl.textContent = 'Chưa có mẫu';
-      return;
-    }
-    const pct = (res.score * 100).toFixed(1) + '%';
-    if (!res.accepted) {
-      predictionEl.textContent = `Không rõ (${pct})`;
-      return;
-    }
-    if (confirm.streak >= CONFIRM_FRAMES) {
-      predictionEl.textContent = `${res.label} (${pct})`;
-    } else {
-      predictionEl.textContent = `Đang xác nhận ${res.label} (${confirm.streak}/${CONFIRM_FRAMES})`;
-    }
-  }
-
-  // Cập nhật bộ đếm xác nhận theo kết quả từng frame
-  function updateConfirm(res) {
-    if (!res || !res.accepted) {
-      confirm = { label: null, streak: 0 };
-      return;
-    }
-    if (confirm.label === res.label) {
-      confirm.streak++;
-    } else {
-      confirm = { label: res.label, streak: 1 };
-    }
-  }
-
-  // ---- Vòng lặp chính: một inference tại một thời điểm ----
-  async function loop() {
-    while (running) {
-      const start = performance.now();
-      if (!busy) {
-        busy = true;
-        try {
-          const vec = await getEmbedding();
-          const now = performance.now();
-          if (teaching) {
-            if (now - lastCapture >= MIN_INTERVAL_MS) {
-              samples.push({ label: teaching, vec });
-              lastCapture = now;
-              renderCounts();
-            }
-            renderPrediction(null);
-          } else {
-            const res = predict(vec);
-            updateConfirm(res);
-            renderPrediction(res);
-          }
-          logMemory(now);
-        } catch (e) {
-          console.error(e);
-          setStatus('Lỗi suy luận: ' + e.message);
-          await new Promise(r => setTimeout(r, 500));
-        } finally {
-          busy = false;
-        }
-      }
-      // Giãn cách tự điều chỉnh theo thời gian đã dùng, không khóa cứng FPS
-      const elapsed = performance.now() - start;
-      const wait = Math.max(0, MIN_INTERVAL_MS - elapsed);
-      await new Promise(r => setTimeout(r, wait));
-    }
-  }
-
-  // ---- Nút giữ để dạy ----
-  teachBtn.addEventListener('pointerdown', e => {
-    if (!model) return;
-    const label = labelInput.value.trim();
-    if (!label) { setStatus('Nhập nhãn trước khi dạy.'); return; }
-    e.preventDefault();
-    teaching = label;
-    lastCapture = 0;
-    confirm = { label: null, streak: 0 };
-    teachBtn.classList.add('active');
-    try { teachBtn.setPointerCapture(e.pointerId); } catch (_) {}
-  });
-
-  const endTeach = () => {
-    if (!teaching) return;
-    teaching = null;
-    teachBtn.classList.remove('active');
-    saveSamples();
-    renderCounts();
-  };
-  teachBtn.addEventListener('pointerup', endTeach);
-  teachBtn.addEventListener('pointercancel', endTeach);
-  teachBtn.addEventListener('contextmenu', e => e.preventDefault());
-
-  // ---- Xóa mẫu ----
-  clearBtn.addEventListener('click', () => {
-    if (!confirm_dialog('Xóa toàn bộ mẫu đã dạy?')) return;
-    samples = [];
-    confirm = { label: null, streak: 0 };
-    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
-    renderCounts();
-    renderPrediction(null);
-    setStatus('Đã xóa toàn bộ mẫu.');
-  });
-
-  function confirm_dialog(msg) { return window.confirm(msg); }
-
-  // ---- Xuất JSON ----
-  exportBtn.addEventListener('click', () => {
-    const payload = {
-      app: 'Teachable_Camera',
-      spec: SPEC_REF,
-      version: APP_VERSION,
-      model: 'mobilenet_v2_alpha_0.5',
-      exported_at: new Date().toISOString(),
-      samples: serialize(samples)
-    };
-    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cam_samples_${Date.now()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatus(`Đã xuất ${samples.length} mẫu.`);
-  });
-
-  // ---- Nhập JSON (thay thế bộ mẫu) ----
-  importBtn.addEventListener('click', () => importFile.click());
-  importFile.addEventListener('change', async e => {
-    const f = e.target.files[0];
-    e.target.value = '';
-    if (!f) return;
-    try {
-      const data = JSON.parse(await f.text());
-      const list = Array.isArray(data) ? data : data && data.samples;
-      const clean = sanitize(list);
-      if (!clean.length) throw new Error('File không có mẫu hợp lệ');
-      const dim = clean[0].vec.length;
-      if (clean.some(s => s.vec.length !== dim)) throw new Error('Các vector không cùng kích thước');
-      samples = clean;
-      confirm = { label: null, streak: 0 };
-      saveSamples();
-      renderCounts();
-      renderPrediction(null);
-      setStatus(`Đã nhập ${clean.length} mẫu.`);
-    } catch (err) {
-      setStatus('Nhập thất bại: ' + err.message);
-    }
-  });
-
-  // ---- Khởi động ----
-  async function setupBackend() {
-    try { await tf.setBackend('webgl'); } catch (e) { console.warn('WebGL không khả dụng:', e); }
-    await tf.ready();
-    console.log('TF backend:', tf.getBackend(), 'app', APP_VERSION);
-  }
-
-  async function boot() {
-    samples = loadSamples();
-    renderCounts();
-    try {
-      if (!window.isSecureContext) throw new Error('Cần HTTPS hoặc localhost để mở camera');
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Trình duyệt không hỗ trợ camera');
-      }
-      setStatus('Đang mở camera sau...');
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false
-      });
-      video.srcObject = stream;
-      await video.play();
-
-      setStatus('Đang tải MobileNet v2 (alpha 0.5)...');
-      await setupBackend();
-      model = await mobilenet.load(MODEL_OPTS);
-
-      setStatus('Sẵn sàng.');
-      teachBtn.disabled = false;
-      running = true;
-      loop();
-    } catch (err) {
-      console.error(err);
-      setStatus('Lỗi: ' + err.message);
-    }
-  }
-
-  boot();
-})();
-</script>
-</body>
-</html> 
+</html>
