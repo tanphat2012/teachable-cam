@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Teachable Camera</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+  #stage { position: relative; width: 100%; max-width: 520px; margin: 0 auto; aspect-ratio: 3 / 4; background: #000; overflow: hidden; }
+  #video { width: 100%; height: 100%; object-fit: cover; }
+  #overlay { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
+  #prediction { font-size: 1.6rem; font-weight: 700; min-height: 2rem; }
+  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; }
+  .panel { max-width: 520px; margin: 0 auto; padding: 12px; display: grid; gap: 10px; }
+  input[type=text] { font-size: 1rem; padding: 10px; border-radius: 8px; border: 1px solid #444; background: #222; color: #eee; }
+  button { font-size: 1rem; padding: 12px; border-radius: 8px; border: none; background: #1e88e5; color: #fff; cursor: pointer; }
+  button:disabled { background: #444; color: #888; cursor: default; }
+  #teachBtn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #teachBtn.active { background: #c62828; }
+  #clearBtn { background: #6d4c41; }
+  .row { display: flex; gap: 8px; }
+  .row > button { flex: 1 1 0; }
+  #counts { font-size: .9rem; }
+  #counts div { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px solid #222; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <div id="overlay">
+    <div id="prediction">—</div>
+    <div id="status">Khởi động...</div>
+  </div>
+</div>
+
+<div class="panel">
+  <input id="labelInput" type="text" maxlength="40" placeholder="Nhập nhãn (ví dụ: Cốc)" />
+  <button id="teachBtn" disabled>Giữ để dạy nhãn này</button>
+  <div class="row">
+    <button id="exportBtn">Xuất JSON</button>
+    <button id="importBtn">Nhập JSON</button>
+    <button id="clearBtn">Xóa mẫu</button>
+  </div>
+  <input id="importFile" type="file" accept="application/json,.json" hidden />
+  <div id="counts"></div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---- Hằng số theo SPEC v2.0 ----
+  const APP_VERSION = 'v1.0.0-TASK01';
+  const STORAGE_KEY = 'cam_samples_v1';
+  const THRESHOLD = 0.72;
+  const MODEL_OPTS = { version: 2, alpha: 0.5 };
+  const TEACH_INTERVAL_MS = 150;
+
+  // ---- DOM ----
+  const video = document.getElementById('video');
+  const predictionEl = document.getElementById('prediction');
+  const statusEl = document.getElementById('status');
+  const labelInput = document.getElementById('labelInput');
+  const teachBtn = document.getElementById('teachBtn');
+  const exportBtn = document.getElementById('exportBtn');
+  const importBtn = document.getElementById('importBtn');
+  const importFile = document.getElementById('importFile');
+  const clearBtn = document.getElementById('clearBtn');
+  const countsEl = document.getElementById('counts');
+
+  // ---- Trạng thái ----
+  let model = null;
+  let stream = null;
+  let samples = [];          // [{ label: string, vec: number[] (đã chuẩn hóa L2) }]
+  let teaching = null;       // nhãn đang dạy, hoặc null
+  let lastCapture = 0;
+  let running = false;
+
+  // ---- Tiện ích ----
+  const setStatus = msg => { statusEl.textContent = msg; };
+  const round6 = v => Math.round(v * 1e6) / 1e6;
+
+  function normalize(v) {
+    let n = 0;
+    for (const x of v) n += x * x;
+    n = Math.sqrt(n) || 1;
+    return v.map(x => x / n);
+  }
+
+  function dot(a, b) {
+    if (a.length !== b.length) return -1; // lệch kích thước: coi như không khớp
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+
+  // Kiểm tra và làm sạch danh sách mẫu (dùng cho localStorage và file import)
+  function sanitize(list) {
+    if (!Array.isArray(list)) throw new Error('Dữ liệu không phải danh sách mẫu');
+    return list
+      .filter(s => s && typeof s.label === 'string' && s.label.trim() &&
+                   Array.isArray(s.vec) && s.vec.length > 0 && s.vec.every(Number.isFinite))
+      .map(s => ({ label: s.label.trim(), vec: normalize(s.vec) }));
+  }
+
+  function serialize(list) {
+    return list.map(s => ({ label: s.label, vec: s.vec.map(round6) }));
+  }
+
+  function loadSamples() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      return sanitize(JSON.parse(raw));
+    } catch (e) {
+      console.warn('Không đọc được localStorage:', e);
+      setStatus('Dữ liệu đã lưu bị lỗi, bắt đầu với bộ mẫu rỗng.');
+      return [];
+    }
+  }
+
+  function saveSamples() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(serialize(samples)));
+    } catch (e) {
+      setStatus('Không lưu được localStorage: ' + e.message);
+    }
+  }
+
+  // ---- Nhận diện ----
+  function predict(vec) {
+    if (!samples.length) return null;
+    const best = new Map(); // nhãn -> điểm cao nhất
+    for (const s of samples) {
+      const d = dot(vec, s.vec);
+      const prev = best.get(s.label);
+      if (prev === undefined || d > prev) best.set(s.label, d);
+    }
+    let topLabel = null, topScore = -Infinity;
+    for (const [label, score] of best) {
+      if (score > topScore) { topScore = score; topLabel = label; }
+    }
+    return { label: topLabel, score: topScore, accepted: topScore >= THRESHOLD };
+  }
+
+  // Trích vector đặc trưng; tensor được dispose ngay sau khi đọc dữ liệu
+  async function getEmbedding() {
+    const t = model.infer(video, true);
+    try {
+      const arr = await t.data();
+      return normalize(Array.from(arr));
+    } finally {
+      t.dispose();
+    }
+  }
+
+  // ---- Hiển thị ----
+  function renderCounts() {
+    countsEl.textContent = '';
+    const counts = new Map();
+    for (const s of samples) counts.set(s.label, (counts.get(s.label) || 0) + 1);
+    const total = document.createElement('div');
+    total.textContent = `Tổng: ${samples.length} mẫu`;
+    countsEl.appendChild(total);
+    for (const [label, n] of counts) {
+      const row = document.createElement('div');
+      const name = document.createElement('span');
+      name.textContent = label;
+      const num = document.createElement('span');
+      num.textContent = n;
+      row.append(name, num);
+      countsEl.appendChild(row);
+    }
+  }
+
+  function renderPrediction(res) {
+    if (teaching) {
+      predictionEl.textContent = `Đang dạy: ${teaching}`;
+      return;
+    }
+    if (!res) {
+      predictionEl.textContent = 'Chưa có mẫu';
+      return;
+    }
+    const pct = (res.score * 100).toFixed(1) + '%';
+    predictionEl.textContent = res.accepted
+      ? `${res.label} (${pct})`
+      : `Không rõ (${pct})`;
+  }
+
+  // ---- Vòng lặp chính: dạy hoặc nhận diện ----
+  async function loop() {
+    while (running) {
+      try {
+        const vec = await getEmbedding();
+        if (teaching) {
+          const now = performance.now();
+          if (now - lastCapture >= TEACH_INTERVAL_MS) {
+            samples.push({ label: teaching, vec });
+            lastCapture = now;
+            renderCounts();
+          }
+          renderPrediction(null);
+        } else {
+          renderPrediction(predict(vec));
+        }
+      } catch (e) {
+        console.error(e);
+        setStatus('Lỗi suy luận: ' + e.message);
+        await new Promise(r => setTimeout(r, 500));
+      }
+      await tf.nextFrame();
+    }
+  }
+
+  // ---- Nút giữ để dạy ----
+  teachBtn.addEventListener('pointerdown', e => {
+    if (!model) return;
+    const label = labelInput.value.trim();
+    if (!label) { setStatus('Nhập nhãn trước khi dạy.'); return; }
+    e.preventDefault();
+    teaching = label;
+    lastCapture = 0;
+    teachBtn.classList.add('active');
+    try { teachBtn.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  const endTeach = () => {
+    if (!teaching) return;
+    teaching = null;
+    teachBtn.classList.remove('active');
+    saveSamples();
+    renderCounts();
+  };
+  teachBtn.addEventListener('pointerup', endTeach);
+  teachBtn.addEventListener('pointercancel', endTeach);
+  teachBtn.addEventListener('contextmenu', e => e.preventDefault());
+
+  // ---- Xóa mẫu ----
+  clearBtn.addEventListener('click', () => {
+    if (!confirm('Xóa toàn bộ mẫu đã dạy?')) return;
+    samples = [];
+    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    renderCounts();
+    renderPrediction(null);
+    setStatus('Đã xóa toàn bộ mẫu.');
+  });
+
+  // ---- Xuất JSON ----
+  exportBtn.addEventListener('click', () => {
+    const payload = {
+      app: 'Teachable_Camera',
+      spec: 'v2.0',
+      model: 'mobilenet_v2_alpha_0.5',
+      exported_at: new Date().toISOString(),
+      samples: serialize(samples)
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cam_samples_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatus(`Đã xuất ${samples.length} mẫu.`);
+  });
+
+  // ---- Nhập JSON (thay thế bộ mẫu hiện tại) ----
+  importBtn.addEventListener('click', () => importFile.click());
+  importFile.addEventListener('change', async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const list = Array.isArray(data) ? data : data && data.samples;
+      const clean = sanitize(list);
+      if (!clean.length) throw new Error('File không có mẫu hợp lệ');
+      const dim = clean[0].vec.length;
+      if (clean.some(s => s.vec.length !== dim)) throw new Error('Các vector không cùng kích thước');
+      samples = clean;
+      saveSamples();
+      renderCounts();
+      renderPrediction(null);
+      setStatus(`Đã nhập ${clean.length} mẫu.`);
+    } catch (err) {
+      setStatus('Nhập thất bại: ' + err.message);
+    }
+  });
+
+  // ---- Khởi động ----
+  async function setupBackend() {
+    try { await tf.setBackend('webgl'); } catch (e) { console.warn('WebGL không khả dụng:', e); }
+    await tf.ready();
+    console.log('TF backend:', tf.getBackend(), 'version', APP_VERSION);
+  }
+
+  async function boot() {
+    samples = loadSamples();
+    renderCounts();
+    try {
+      if (!window.isSecureContext) throw new Error('Cần HTTPS hoặc localhost để mở camera');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Trình duyệt không hỗ trợ camera');
+      }
+      setStatus('Đang mở camera sau...');
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+
+      setStatus('Đang tải MobileNet v2 (alpha 0.5)...');
+      await setupBackend();
+      model = await mobilenet.load(MODEL_OPTS);
+
+      setStatus('Sẵn sàng.');
+      teachBtn.disabled = false;
+      running = true;
+      loop();
+    } catch (err) {
+      console.error(err);
+      setStatus('Lỗi: ' + err.message);
+    }
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
